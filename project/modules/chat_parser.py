@@ -17,8 +17,10 @@ Quick usage:
 """
 from __future__ import annotations
 
+import io
 import logging
 import re
+import zipfile
 from datetime import datetime
 from pathlib import Path
 from typing import Optional, Tuple, Union
@@ -93,16 +95,51 @@ def load_chat_text(source: Union[str, Path, bytes]) -> str:
     """Read an exported chat and return it as one string.
 
     `source` can be a file path or raw bytes (what streamlit's uploader gives you).
+    Supports .txt files, directories containing chat exports, and .zip archives
+    (exported by iOS WhatsApp).
+    If a file path lacks an extension (e.g. user omitted .txt), it automatically
+    checks for .txt and .zip variants.
     Exports are usually utf-8, sometimes with a BOM at the start, so we try
     utf-8-sig first and only then fall back to latin-1 (which never fails).
     """
     if isinstance(source, (str, Path)):
         path = Path(source)
-        if not path.is_file():
+        if not path.exists():
+            if path.with_suffix(".txt").is_file():
+                path = path.with_suffix(".txt")
+            elif path.with_suffix(".zip").is_file():
+                path = path.with_suffix(".zip")
+
+        if not path.exists():
             raise FileNotFoundError(f"Chat file not found: {path}")
-        raw = path.read_bytes()
+
+        if path.is_dir():
+            txt_files = list(path.glob("*.txt"))
+            if not txt_files:
+                raise FileNotFoundError(f"No .txt chat file found inside directory: {path}")
+            chat_txt = next((f for f in txt_files if f.name == "_chat.txt"), txt_files[0])
+            raw = chat_txt.read_bytes()
+        elif zipfile.is_zipfile(path):
+            with zipfile.ZipFile(path) as z:
+                txt_names = [n for n in z.namelist() if n.lower().endswith(".txt")]
+                if not txt_names:
+                    raise FileNotFoundError(f"No .txt file found inside zip archive: {path}")
+                chat_name = next((n for n in txt_names if n.endswith("_chat.txt")), txt_names[0])
+                raw = z.read(chat_name)
+        elif path.is_file():
+            raw = path.read_bytes()
+        else:
+            raise FileNotFoundError(f"Chat file not found: {path}")
+
     elif isinstance(source, (bytes, bytearray)):
         raw = bytes(source)
+        if raw.startswith(b"PK"):
+            with zipfile.ZipFile(io.BytesIO(raw)) as z:
+                txt_names = [n for n in z.namelist() if n.lower().endswith(".txt")]
+                if not txt_names:
+                    raise FileNotFoundError("No .txt file found inside uploaded zip archive.")
+                chat_name = next((n for n in txt_names if n.endswith("_chat.txt")), txt_names[0])
+                raw = z.read(chat_name)
     else:
         raise TypeError("source must be a path or bytes")
 

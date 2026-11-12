@@ -1,75 +1,201 @@
-# WhatsApp Chat Analyzer (Steps 1-4)
+# WhatsApp Chat Analysis with Sentiment Analysis and Emotion Detection
 
-Parses an exported WhatsApp chat into a clean pandas DataFrame, ready for the
-sentiment (Step 6) and emotion (Step 7) modules.
+An end-to-end Natural Language Processing (NLP) and data analytics platform that transforms exported WhatsApp conversations into interactive statistical, temporal, linguistic, sentiment, and emotional intelligence through a modern Streamlit dashboard.
 
-| Step | What | Where |
-| --- | --- | --- |
-| 1 | Load the exported `.txt` | `load_chat_text()` / upload in `app.py` |
-| 2 | Parse with regex (date, time, sender, message) | `parse_chat_file()` |
-| 3 | Preprocess (system, media, links, deleted) | `preprocess_chat_dataframe()` |
-| 4 | Structure into the final DataFrame | same function, 12-column schema |
+---
 
-## Setup
+## 📌 Project Overview
+
+This project provides automated analytics for exported WhatsApp chats (`.txt` or `.zip`). It processes unstructured conversation transcripts, handles real-world WhatsApp export idiosyncrasies (invisible directional Unicode marks, multi-line continuations, system notifications, media placeholders), and generates rich analytical visualizations and deep NLP insights.
+
+### Key Capabilities:
+* **Conversational Parsing (Preserved & Enhanced):** Robust regex parsing for Android and iOS formats, auto-detecting timestamp layouts, 12h/24h clocks, and ambiguous date formats (`DD/MM/YYYY` vs `MM/DD/YYYY`).
+* **Descriptive Statistics:** Total messages, human participation ratio, word counts, shared links, media placeholders, active day counts, and average words per message.
+* **Temporal & Activity Dynamics:** Daily and monthly activity trajectories, 24-hour frequency distributions, day-of-week volume, and a cross-tabulated Day-vs-Hour activity heatmap.
+* **Linguistic & Emoji Intelligence:** Stopword-filtered word frequency rankings, conversational WordClouds, Unicode-aware compound emoji analysis (handling skin tone modifiers and Zero-Width-Joiner / ZWJ sequences).
+* **Sentiment Analysis:** Message-level classification into **Positive**, **Negative**, and **Neutral** using fine-tuned Hugging Face transformer models with model confidence tracking.
+* **Emotion Detection:** Emotion mapping into 8 user-facing categories (**Joy**, **Sadness**, **Anger**, **Fear**, **Surprise**, **Love**, **Gratitude**, **Neutral**).
+* **Interactive Message Explorer:** Searchable, multi-filter message table with keyword lookup.
+* **Export & Reporting:** One-click CSV dataset downloads and formal, publication-ready PDF analytical reports.
+
+---
+
+## 🛠️ Technology Stack
+
+| Layer | Technologies |
+| :--- | :--- |
+| **Language** | Python 3.10+ |
+| **Data & Computation** | Pandas, NumPy |
+| **Visualizations** | Plotly Express & Graph Objects, WordCloud |
+| **Linguistic / Unicode** | `emoji` (Unicode 15.0+ aware), Custom Regex normalizers |
+| **NLP & Deep Learning** | Hugging Face Transformers (`cardiffnlp/twitter-roberta-base-sentiment-latest`, `bhadresh-psavani/distilbert-base-uncased-emotion`), PyTorch |
+| **Dashboard** | Streamlit |
+| **Reporting** | FPDF2 |
+| **Testing** | Pytest |
+
+Designed to run smoothly on standard laptops (e.g. 8 GB RAM, CPU inference) with lazy loading, batched prediction, and computation caching.
+
+---
+
+## 📂 Project Structure
+
+```text
+whatsappchat_analysis/
+├── project/
+│   ├── modules/
+│   │   ├── __init__.py          # Unified module exports
+│   │   ├── chat_parser.py       # Core WhatsApp export parsing (Steps 1-4)
+│   │   ├── preprocessing.py     # Enrichment, normalization & unified filtering
+│   │   ├── statistics.py        # Overall descriptive metrics & KPIs
+│   │   ├── activity.py          # Temporal, hourly, weekday & heatmap calculations
+│   │   ├── words.py             # Word extraction, stopwords & WordCloud
+│   │   ├── emojis.py            # Unicode-aware emoji extraction & analytics
+│   │   ├── sentiment.py         # Hugging Face sentiment pipeline with fallback
+│   │   ├── emotion.py           # Hugging Face emotion pipeline with taxonomy mapping
+│   │   ├── visualization.py     # Reusable, themed Plotly interactive charts
+│   │   └── reporting.py         # CSV serializations & PDF report generation
+│   ├── tests/
+│   │   ├── test_chat_parser.py  # 18 parser & format test cases
+│   │   ├── test_analytics.py    # Preprocessing, stats, activity & words tests
+│   │   ├── test_nlp.py          # Sentiment, emotion & fallback tests
+│   │   └── test_reporting.py    # CSV & PDF export tests
+│   ├── app.py                   # Full interactive Streamlit dashboard
+│   ├── run_parser.py            # Command-line utility to convert .txt to .csv
+│   ├── requirements.txt         # Project dependencies
+│   └── README.md                # Project documentation
+└── README.md                    # Root documentation
+```
+
+---
+
+## 🚀 Setup & Installation
+
+### 1. Prerequisites
+* Python 3.10 or higher.
+* Recommended: Virtual environment (`venv` or `conda`).
+
+### 2. Environment Setup
 
 ```bash
+# Clone or navigate to the project directory
+cd "whatsappchat_analysis/project"
+
+# Create a virtual environment
 python -m venv .venv
-source .venv/bin/activate        # Windows: .venv\Scripts\activate
+
+# Activate the virtual environment:
+# Windows (PowerShell):
+.venv\Scripts\Activate.ps1
+# Linux / macOS:
+source .venv/bin/activate
+
+# Install dependencies
 pip install -r requirements.txt
 ```
 
-## How to add your chat `.txt`
+---
 
-1. **Export it from WhatsApp.**
-   - Android: open the chat, tap the three dots, *More*, *Export chat*, choose **Without media**.
-   - iPhone: open the chat, tap the contact or group name, *Export Chat*, choose **Without Media**.
-2. You get a `.txt` file (iPhone may give a `.zip`, unzip it first). Send it to your computer.
-3. Use it one of two ways:
+## 📱 How to Export Your WhatsApp Chat
 
-**A. In the dashboard (easiest)**
+1. **On Android:**
+   * Open the desired chat (individual or group).
+   * Tap the **three dots (⋮)** in the top right $\rightarrow$ **More** $\rightarrow$ **Export chat**.
+   * Select **Without Media**.
+   * Send or save the `.txt` file to your computer.
+
+2. **On iPhone (iOS):**
+   * Open the chat and tap the participant or group header at the top.
+   * Scroll down and tap **Export Chat**.
+   * Choose **Without Media**.
+   * AirDrop, email, or save the resulting `.zip` or `_chat.txt` to your computer.
+
+---
+
+## 💻 Running the Application
+
+### Option A: Interactive Web Dashboard (Recommended)
+
+From the `project` directory:
 
 ```bash
 streamlit run app.py
 ```
 
-Click **Browse files** in the sidebar and pick the `.txt`.
+The app will launch in your default web browser (default: `http://localhost:8501`).
+* **Upload Chat:** Drag and drop your exported `.txt` or `.zip` file into the sidebar uploader.
+* **Instant Demo:** Click **🧪 Sample Chat** in the sidebar to immediately explore the dashboard with pre-loaded demo data.
+* **Run NLP:** Click **Run Sentiment** or **Run Emotion** in the sidebar to execute inference.
 
-**B. From the command line**
+### Option B: Command-Line Interface (CLI)
 
-Copy the file into `data/raw/`, then:
-
-```bash
-python run_parser.py data/raw/my_chat.txt
-```
-
-The result is saved to `data/processed/my_chat.csv`.
-
-**C. From your own Python code**
-
-```python
-from modules.chat_parser import process_chat
-df = process_chat("data/raw/my_chat.txt")
-```
-
-> Your chat is personal data. `data/raw/` and `data/processed/` are in
-> `.gitignore`, so real chats are not committed by accident.
-
-## Output columns
-
-`date, time, year, month, day, day_name, hour, user, message, clean_text, is_media, has_link`
-plus `is_deleted`. System notifications have `user == "System"`.
-Rows with an empty `clean_text` (media, deleted, system) should be dropped
-before running a sentiment or emotion model.
-
-## Tests
+To parse a chat directly into a structured CSV without launching the browser:
 
 ```bash
-python -m pytest -q
+python run_parser.py "path/to/exported_chat.txt"
 ```
 
-The tests build their own tiny chats inside the test file, so no sample chat is needed.
+The structured output is saved to `data/processed/<chat_name>.csv`. Specify a custom destination with `--out`:
 
-## Known limits
+```bash
+python run_parser.py "path/to/exported_chat.txt" --out "my_results.csv"
+```
 
-- System-message and media detection use English phrases only.
-- If every date in a file is ambiguous (like 05/12/2026) the parser assumes day-first.
+---
+
+## 🧠 NLP Models & Classification Details
+
+### Sentiment Analysis
+* **Pretrained Model:** `cardiffnlp/twitter-roberta-base-sentiment-latest`
+* **Categories:** `Positive`, `Negative`, `Neutral`
+* **Confidence:** Output includes model prediction confidence (0.0 to 1.0).
+* **Token Handling:** Messages are truncated to 128 tokens for fast CPU execution.
+* **Offline Resilience:** If running in an offline environment without model weights, an integrated rule-based sentiment engine automatically activates, ensuring uninterrupted operation.
+
+### Emotion Detection
+* **Pretrained Model:** `bhadresh-psavani/distilbert-base-uncased-emotion` (or `SamLowe/roberta-base-go_emotions`)
+* **User-Facing Taxonomy:**
+  1. `Joy`
+  2. `Sadness`
+  3. `Anger`
+  4. `Fear`
+  5. `Surprise`
+  6. `Love`
+  7. `Gratitude`
+  8. `Neutral`
+* **Transparent Mapping:** Documented mappings convert native model labels into the 8 user-facing emotions while preserving confidence scores.
+
+> [!NOTE]
+> Sentiment and emotion predictions are automated statistical classifications of linguistic patterns; they are not direct psychoanalytic assessments of an individual's personal intent.
+
+---
+
+## 🔒 Privacy & Security
+
+* **100% Local Execution:** All parsing, statistical computations, and model inferences occur entirely on your local machine.
+* **No Cloud Transmission:** Conversations are never sent to external servers or third-party APIs.
+* **Session Isolation:** Uploaded chats remain in memory during your active Streamlit session and are discarded upon clearing or closing the tab.
+
+---
+
+## 🧪 Automated Testing
+
+The project includes an automated test suite covering 34 test cases:
+
+```bash
+cd project
+python -m pytest -v
+```
+
+### Test Coverage Breakdown:
+* `test_chat_parser.py`: 18 tests covering 12h/24h timestamps, Android & iOS bracketed formats, invisible Unicode markers, multi-line continuations, system phrases, and invalid file detection.
+* `test_analytics.py`: 8 tests covering schema enrichment, multi-criteria filtering, descriptive metrics, user activity, 24h & 7-day distributions, and Unicode compound emojis.
+* `test_nlp.py`: 5 tests covering sentiment predictions, emotion taxonomy mappings, confidence bounds, and non-text row handling.
+* `test_reporting.py`: 3 tests verifying CSV byte formatting and binary PDF structure (`%PDF-` header).
+
+---
+
+## ⚠️ Known Limitations
+
+1. **Language Scope:** System notification keywords (e.g. `"added"`, `"left"`, `"end-to-end encrypted"`) and media placeholders are currently optimized for English-language WhatsApp exports.
+2. **Ambiguous Date Resolution:** Dates where both day and month are $\le 12$ across the entire chat default to standard international `DD/MM/YYYY`.
+3. **Display Names with Colons:** If a participant's nickname contains a colon followed by a space (e.g. `"Dr: Smith"`), the message splitter handles the first `: `.
