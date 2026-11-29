@@ -194,6 +194,25 @@ python -m pytest -v
 
 ---
 
+## 🌐 Multilingual support
+
+* **Parser:** keeps text in any script, reads dates written with Devanagari, Bengali, Arabic or Persian digits, reads UTF-16 files, and recognises some Spanish, Portuguese, French, German and Hindi media/deleted placeholders. These placeholders were not checked against real exports, and localized AM/PM words are not supported.
+* **Language labels:** rough offline estimate from script and common words.
+* **Models:** English messages use the English models. All others use `cardiffnlp/twitter-xlm-roberta-base-sentiment` (fine-tuned on Arabic, English, French, German, Hindi, Italian, Spanish and Portuguese) and `MilaNLProc/xlm-emo-t` for emotion. The emotion model is a research release with few classes; results under 0.6 confidence are shown as Neutral. Check its license and data terms before real use.
+* **Backup method:** small English, Hindi and Hinglish word lists. Messages it cannot judge in other scripts are left blank.
+* **Not yet validated:** neither the real models nor accuracy on Hinglish has been tested here. The PDF report replaces non-Latin characters with `?`, and the word cloud shows Latin words only.
+
+---
+
+## 🧭 Topics and Review
+
+* **Topics:** built-in and custom word lists, topic-wise sentiment over time, a comparison table and automatic suggestions (TF-IDF + NMF, runs locally). Add permanent presets in `modules/topics.py`; topics saved in the app last only for the session.
+* **Review (prototype):** word search with surrounding messages, reviewer labels, a SHA-256 of the loaded file and a downloadable session log.
+
+**Limits:** topic matching is literal and cannot tell what a message means. Sentiment is scored per whole message, and the fallback engine relies mainly on English words and emoji. The Review view is **not a forensic tool**: its log is not tamper-proof, it has no user accounts or chain of custody, and its output is not verified evidence. It does not detect crime or score or rank suspects. Analyse a chat only with permission or proper authority.
+
+---
+
 ## ⚠️ Known Limitations
 
 1. **Language Scope:** System notification keywords (e.g. `"added"`, `"left"`, `"end-to-end encrypted"`) and media placeholders are currently optimized for English-language WhatsApp exports.

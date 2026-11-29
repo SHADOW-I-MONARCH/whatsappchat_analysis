@@ -55,6 +55,10 @@ def generate_pdf_report(
         return summary_text.encode("utf-8")
 
     class ChatAnalysisPDF(FPDF):
+        def normalize_text(self, text):
+            # The built-in PDF font is Latin only; other characters would stop the export
+            return super().normalize_text(str(text).encode("latin-1", "replace").decode("latin-1"))
+
         def header(self):
             self.set_font("Helvetica", "B", 16)
             self.set_text_color(30, 58, 138)  # Deep blue

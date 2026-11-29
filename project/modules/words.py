@@ -8,11 +8,11 @@ from __future__ import annotations
 import random
 
 import collections
-import re
 from typing import Dict, List, Optional, Set
 
 import pandas as pd
 
+from .language import tokenize
 from .preprocessing import enrich_chat_dataframe
 
 
@@ -49,7 +49,18 @@ DEFAULT_STOPWORDS: Set[str] = {
     "thanks", "thank", "u", "ur", "r", "bcoz", "bcuz", "btw", "idk", "tbh",
 }
 
-_WORD_PATTERN = re.compile(r"\b[a-zA-Z]{2,}\b")
+# Common Hindi and Hinglish filler words
+DEFAULT_STOPWORDS |= set("""
+hai hain ho hu tha thi the ka ki ke ko se me mein par aur ya toh to bhi hi na kya jo wo woh
+ye yeh is us ek kar karo kr rha rahe rahi gaya liye
+है हैं हो हूँ हूं था थी थे का की के को से में पर और या तो भी ही ना क्या जो वो वह ये यह इस उस
+एक कर करो रहा रहे रही गया लिए ने कि
+""".split())
+
+
+def _words(text: str) -> List[str]:
+    """Words of two or more characters in any script."""
+    return [t for t in tokenize(text) if len(t) >= 2]
 
 
 def extract_words(text: str, custom_stopwords: Optional[Set[str]] = None) -> List[str]:
@@ -68,7 +79,7 @@ def extract_words(text: str, custom_stopwords: Optional[Set[str]] = None) -> Lis
         return []
 
     stopwords = DEFAULT_STOPWORDS.union(custom_stopwords or set())
-    tokens = _WORD_PATTERN.findall(text.lower())
+    tokens = _words(text)
     return [t for t in tokens if t not in stopwords]
 
 
@@ -106,7 +117,7 @@ def get_word_frequency(
     counter: collections.Counter = collections.Counter()
 
     for text in subset["clean_text"]:
-        words = _WORD_PATTERN.findall(text.lower())
+        words = _words(text)
         counter.update([w for w in words if w not in stopwords])
 
     most_common = counter.most_common(top_n)
@@ -150,7 +161,8 @@ def get_wordcloud_image(
 
     stopwords = DEFAULT_STOPWORDS.union(custom_stopwords or set())
     all_text = " ".join(subset["clean_text"].dropna())
-    words = [w for w in _WORD_PATTERN.findall(all_text.lower()) if w not in stopwords]
+    # The cloud font only draws Latin letters; other scripts appear in the frequency chart
+    words = [w for w in _words(all_text) if w not in stopwords and ord(w[0]) < 0x0250]
 
     if not words:
         return None

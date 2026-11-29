@@ -13,12 +13,19 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import pandas as pd
 
+from .language import ENGLISH, FALLBACK_COVERED, detect_language, tokenize
 from .preprocessing import enrich_chat_dataframe
 
 logger = logging.getLogger(__name__)
 
 PRIMARY_EMOTION_MODEL = "bhadresh-psavani/distilbert-base-uncased-emotion"
 GO_EMOTIONS_MODEL = "SamLowe/roberta-base-go_emotions"
+# Research model for non-English text. It has few classes and no neutral one.
+MULTILINGUAL_EMOTION_MODEL = "MilaNLProc/xlm-emo-t"
+MULTILINGUAL_MAP = {"anger": "Anger", "fear": "Fear", "joy": "Joy", "sadness": "Sadness"}
+# Below this confidence a multilingual prediction is shown as Neutral (not calibrated).
+MULTILINGUAL_MIN_SCORE = 0.6
+FALLBACK_ENGINE = "lexicon-emotion-fallback"
 
 USER_FACING_EMOTIONS = [
     "Joy", "Sadness", "Anger", "Fear", "Surprise", "Love", "Gratitude", "Neutral"
@@ -76,15 +83,26 @@ _EMOJI_EMOTIONS = {
     "Surprise": {"😮", "😲", "😯", "🤯", "😳"},
 }
 
-_hf_emotion_pipeline = None
-_loaded_emotion_model = None
+_emotion_pipelines: Dict[str, Any] = {}
+
+# Hindi (Devanagari) and Hinglish keywords for the offline fallback
+for _emotion, _words in {
+    "Gratitude": "dhanyavad dhanyawad shukriya धन्यवाद शुक्रिया आभार",
+    "Joy": "khush khushi mast maza mazaa badhai खुश खुशी मज़ा मजा बधाई",
+    "Love": "pyar pyaar ishq प्यार इश्क़ इश्क",
+    "Sadness": "dukh dukhi udaas udas rona दुख दुखी उदास रोना अफसोस",
+    "Anger": "gussa naraz naraaz nafrat गुस्सा नाराज़ नाराज नफरत",
+    "Fear": "darr dar ghabrahat chinta डर घबराहट चिंता",
+    "Surprise": "hairan arre हैरान अरे",
+}.items():
+    _EMOTION_KEYWORDS[_emotion] |= set(_words.split())
+_NEGATED_NEXT = {"nahi", "nahin", "nhi", "नहीं", "नही"}
 
 
 def get_hf_emotion_pipeline(model_name: str = PRIMARY_EMOTION_MODEL):
     """Load and cache the Hugging Face emotion classification pipeline."""
-    global _hf_emotion_pipeline, _loaded_emotion_model
-    if _hf_emotion_pipeline is not None and _loaded_emotion_model == model_name:
-        return _hf_emotion_pipeline
+    if model_name in _emotion_pipelines:
+        return _emotion_pipelines[model_name]
 
     try:
         from transformers import pipeline
@@ -99,9 +117,8 @@ def get_hf_emotion_pipeline(model_name: str = PRIMARY_EMOTION_MODEL):
             truncation=True,
             max_length=128,
         )
-        _hf_emotion_pipeline = pipe
-        _loaded_emotion_model = model_name
-        return _hf_emotion_pipeline
+        _emotion_pipelines[model_name] = pipe
+        return pipe
     except Exception as e:
         logger.warning("Could not load Hugging Face emotion pipeline (%s): %s", model_name, e)
         return None
@@ -113,7 +130,9 @@ def _fallback_predict_emotion(text: str) -> Tuple[str, float]:
         return "Neutral", 0.5
 
     clean_lower = text.lower()
-    tokens = set(re.findall(r"\b[a-zA-Z']+\b", clean_lower))
+    words = tokenize(clean_lower)
+    # "khush nahi" should not count as joy
+    tokens = {w for i, w in enumerate(words) if (words[i + 1] if i + 1 < len(words) else "") not in _NEGATED_NEXT}
 
     scores = {emo: 0 for emo in USER_FACING_EMOTIONS}
 
@@ -167,10 +186,16 @@ def predict_emotion_batch(
 
                     # If the message contains explicit gratitude words (e.g. 'thank you', 'thanks'),
                     # prioritize Gratitude if model doesn't support gratitude natively
-                    if any(w in orig_text.lower() for w in ["thank you", "thanks", "thx", "appreciate"]):
+                    if any(w in orig_text.lower() for w in [
+                            "thank you", "thanks", "thx", "appreciate",
+                            "dhanyavad", "shukriya", "धन्यवाद", "शुक्रिया"]):
                         mapped_label = "Gratitude"
                     elif "go_emotions" in model_name:
                         mapped_label = GO_EMOTIONS_MAP.get(raw_label, "Neutral")
+                    elif model_name == MULTILINGUAL_EMOTION_MODEL:
+                        if raw_label not in MULTILINGUAL_MAP:
+                            raise ValueError(f"Unexpected label from {model_name}: {raw_label}")
+                        mapped_label = MULTILINGUAL_MAP[raw_label] if score >= MULTILINGUAL_MIN_SCORE else "Neutral"
                     else:
                         mapped_label = DISTILBERT_EMOTION_MAP.get(raw_label, "Neutral")
 
@@ -195,7 +220,7 @@ def predict_emotion_batch(
         if progress_callback and (idx % batch_size == 0 or idx == total - 1):
             progress_callback((idx + 1) / total)
 
-    return labels, scores, "lexicon-emotion-fallback"
+    return labels, scores, FALLBACK_ENGINE
 
 
 def analyze_emotion(
@@ -226,16 +251,35 @@ def analyze_emotion(
     if not texts_to_analyze:
         return out
 
-    labels, scores, model_used = predict_emotion_batch(
-        texts_to_analyze,
-        batch_size=batch_size,
-        progress_callback=progress_callback,
-    )
+    languages = [detect_language(text) for text in texts_to_analyze]
+    groups = [
+        (PRIMARY_EMOTION_MODEL, [i for i, lang in enumerate(languages) if lang == ENGLISH]),
+        (MULTILINGUAL_EMOTION_MODEL, [i for i, lang in enumerate(languages) if lang != ENGLISH]),
+    ]
+    done = 0
+    for model_name, positions in groups:
+        if not positions:
+            continue
 
-    out.loc[eligible_indices, "emotion"] = labels
-    out.loc[eligible_indices, "emotion_score"] = scores
-    out.loc[eligible_indices, "emotion_model"] = model_used
+        def report(fraction, start=done, size=len(positions)):
+            if progress_callback:
+                progress_callback(min(1.0, (start + fraction * size) / len(texts_to_analyze)))
 
+        texts = [texts_to_analyze[i] for i in positions]
+        labels, scores, model_used = predict_emotion_batch(
+            texts, model_name=model_name, batch_size=batch_size, progress_callback=report,
+        )
+        for position, label, score in zip(positions, labels, scores):
+            if (model_used == FALLBACK_ENGINE and label == "Neutral"
+                    and languages[position] not in FALLBACK_COVERED):
+                continue
+            row = eligible_indices[position]
+            out.loc[row, "emotion"] = label
+            out.loc[row, "emotion_score"] = score
+            out.loc[row, "emotion_model"] = model_used
+        done += len(positions)
+
+    out["emotion_score"] = pd.to_numeric(out["emotion_score"])
     return out
 
 
@@ -277,7 +321,7 @@ def get_emotion_summary(df: pd.DataFrame) -> Dict[str, Any]:
         else 0.0
     )
 
-    model_used = str(analyzed["emotion_model"].iloc[0]) if "emotion_model" in analyzed.columns else "N/A"
+    model_used = ", ".join(sorted(analyzed["emotion_model"].astype(str).unique())) if "emotion_model" in analyzed.columns else "N/A"
 
     return {
         "total_analyzed": total,
