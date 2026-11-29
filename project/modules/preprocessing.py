@@ -12,6 +12,8 @@ from typing import List, Optional, Tuple, Union
 import numpy as np
 import pandas as pd
 
+from .language import NO_WORDS, detect_language
+
 
 REQUIRED_COLUMNS = {
     "date", "time", "year", "month", "day", "day_name", "hour",
@@ -38,7 +40,7 @@ def enrich_chat_dataframe(df: pd.DataFrame) -> pd.DataFrame:
     """
     if df.empty:
         empty = df.copy()
-        for col in ["datetime", "is_system", "is_text", "word_count", "char_count"]:
+        for col in ["datetime", "is_system", "is_text", "word_count", "char_count", "language"]:
             if col not in empty.columns:
                 empty[col] = pd.Series(dtype="object")
         return empty
@@ -80,6 +82,11 @@ def enrich_chat_dataframe(df: pd.DataFrame) -> pd.DataFrame:
     ]
     out["char_count"] = [
         len(text) if is_txt else 0
+        for text, is_txt in zip(out["clean_text"], out["is_text"])
+    ]
+
+    out["language"] = [
+        detect_language(text) if is_txt else NO_WORDS
         for text, is_txt in zip(out["clean_text"], out["is_text"])
     ]
 

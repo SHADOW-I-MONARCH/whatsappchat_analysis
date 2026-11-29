@@ -13,7 +13,9 @@ from typing import Optional
 import pandas as pd
 import streamlit as st
 
+import topic_views
 import ui
+from modules.review import fingerprint
 
 from modules.activity import (
     get_activity_heatmap_matrix,
@@ -96,10 +98,12 @@ ui.inject_css()
 def parse_raw_text(raw_text: str) -> pd.DataFrame:
     raw_df = parse_chat_file(raw_text)
     structured_df = preprocess_chat_dataframe(raw_df)
-    return enrich_chat_dataframe(structured_df)
+    enriched = enrich_chat_dataframe(structured_df)
+    enriched["msg_no"] = range(1, len(enriched) + 1)  # stable number for review
+    return enriched
 
 
-VIEWS = ["Overview", "People", "Activity", "Language", "Sentiment", "Emotion", "Messages", "Export"]
+VIEWS = ["Overview", "People", "Activity", "Language", "Sentiment", "Emotion", "Topics", "Messages", "Review", "Export"]
 SENTIMENTS = ["Positive", "Neutral", "Negative"]
 PLOT_CONFIG = {"displayModeBar": False}
 
@@ -125,6 +129,28 @@ def nlp_prompt(kind: str, analyze, key: str):
             st.rerun()
 
 
+def language_table(df: pd.DataFrame):
+    """Message mix by language, with sentiment coverage once it has been analysed."""
+    text = df[df["is_text"]]
+    if text.empty:
+        st.info("No text messages match these filters.")
+        return
+    rows = []
+    for language, group in text.groupby("language"):
+        row = {"Language": language, "Messages": len(group), "Share": 100 * len(group) / len(text)}
+        if "sentiment" in group.columns:
+            scored = group["sentiment"].dropna()
+            row["With sentiment"] = len(scored)
+            for label in SENTIMENTS:
+                row[f"{label} %"] = round(100 * (scored == label).mean(), 1) if len(scored) else None
+        rows.append(row)
+    table = pd.DataFrame(rows).sort_values("Messages", ascending=False)
+    st.dataframe(table, hide_index=True, column_config={
+        "Share": st.column_config.ProgressColumn("Share", format="%.1f%%", min_value=0, max_value=100)})
+    st.caption("Language is estimated from the script and common words. Short or mixed messages are often "
+               "unsure, and Devanagari can also be Marathi or Nepali.")
+
+
 def render_filters(df_master: pd.DataFrame):
     """One filter bar above every view. Returns (filtered_df, all_senders)."""
     all_senders = sorted(df_master[~df_master["is_system"]]["user"].unique().tolist())
@@ -147,6 +173,8 @@ def render_filters(df_master: pd.DataFrame):
         if "emotion" in df_master.columns:
             emotion_filter = st.multiselect(
                 "Emotion", USER_FACING_EMOTIONS, placeholder="Any emotion", key="filter_emotion")
+        languages = sorted(df_master.loc[df_master["is_text"], "language"].unique())
+        language_filter = st.multiselect("Language", languages, placeholder="Any language", key="filter_language")
         include_system = st.toggle("Include system messages", key="filter_include_system")
 
     senders = selected_senders or None
@@ -162,6 +190,8 @@ def render_filters(df_master: pd.DataFrame):
         emotion=emotion_filter or None,
         include_system=include_system,
     )
+    if language_filter:
+        df_filtered = df_filtered[df_filtered["language"].isin(language_filter)].reset_index(drop=True)
     return df_filtered, all_senders
 
 
@@ -281,6 +311,8 @@ def render_dashboard(df_master: pd.DataFrame):
             chart(plot_weekday_activity(get_weekday_activity(df_filtered)), "activity_weekday_chart")
 
     elif view == "Language":
+        st.subheader("Languages in this chat")
+        language_table(df_filtered)
         left, right = st.columns([1, 2])
         selected_user = left.selectbox("Person", ["All"] + all_senders, key="words_user_select")
         custom = right.text_input(
@@ -299,6 +331,7 @@ def render_dashboard(df_master: pd.DataFrame):
             cloud = get_wordcloud_image(df_filtered, user=selected_user, custom_stopwords=custom_stopwords)
             if cloud is not None:
                 st.image(cloud, width="stretch")
+                st.caption("The cloud shows Latin-letter words only. The chart includes other scripts.")
             else:
                 st.info("A word cloud needs some text messages.")
 
@@ -329,6 +362,15 @@ def render_dashboard(df_master: pd.DataFrame):
                 [(f"{summary['percentages'][k]}%", k, "") for k in SENTIMENTS]
                 + [(f"{summary['total_analyzed']:,}", "Messages analysed", "")])
             st.caption(f"Engine: {summary['model_used']}. Average confidence: {summary['avg_confidence']}%.")
+            unscored = int((df_filtered["is_text"] & df_filtered["sentiment"].isna()).sum())
+            if unscored:
+                st.warning(f"{unscored:,} text messages have no score and are left out of these percentages, "
+                           "because the backup method cannot judge their language.")
+            if "fallback" in summary["model_used"]:
+                st.caption("The backup word-list method was used for some or all messages. It is much less "
+                           "reliable than a language model, especially outside English.")
+            st.markdown("**By language**")
+            language_table(df_filtered)
             left, right = st.columns(2, gap="large")
             with left:
                 chart(plot_sentiment_donut(summary["counts"]), "sent_donut_chart")
@@ -356,6 +398,9 @@ def render_dashboard(df_master: pd.DataFrame):
                 (f"{summary['avg_confidence']}%", "Average confidence", ""),
             ])
             st.caption(f"Engine: {summary['model_used']}.")
+            unscored = int((df_filtered["is_text"] & df_filtered["emotion"].isna()).sum())
+            if unscored:
+                st.warning(f"{unscored:,} text messages have no emotion label and are left out.")
             left, right = st.columns(2, gap="large")
             with left:
                 chart(plot_emotion_bar(summary["counts"]), "emotion_bar_chart")
@@ -369,6 +414,14 @@ def render_dashboard(df_master: pd.DataFrame):
                 st.info(f"No messages are classed as {pick.lower()}.")
             else:
                 ui.thread(hits, "clean_text")
+
+    elif view == "Topics":
+        topic_views.topics_view(
+            df_filtered, "sentiment" in df_master.columns,
+            lambda: nlp_prompt("Sentiment", analyze_sentiment, "btn_topic_sentiment"))
+
+    elif view == "Review":
+        topic_views.review_view(df_filtered, df_master, st.session_state.file_hash)
 
     elif view == "Messages":
         query = st.text_input("Search messages", placeholder="Type a word or phrase", key="search_keyword")
@@ -451,15 +504,19 @@ def render_dashboard(df_master: pd.DataFrame):
             )
 
 
-def load_chat(df: pd.DataFrame, source: str):
+def load_chat(df: pd.DataFrame, source: str, file_hash: str = ""):
     st.session_state.chat_df = df
+    st.session_state.file_hash = file_hash
+    for key in [k for k in st.session_state if str(k).startswith("review_")]:
+        del st.session_state[key]
     st.session_state.chat_source_name = source
-    for key in ("filter_senders", "filter_date_range", "filter_sentiment", "filter_emotion", "rhythm_grid"):
+    for key in ("filter_senders", "filter_date_range", "filter_sentiment", "filter_emotion", "filter_language", "rhythm_grid"):
         st.session_state.pop(key, None)
 
 
 def load_sample():
-    load_chat(parse_raw_text(SAMPLE_CHAT_TEXT), "sample_chat.txt")
+    load_chat(parse_raw_text(SAMPLE_CHAT_TEXT), "sample_chat.txt",
+              fingerprint(SAMPLE_CHAT_TEXT.encode("utf-8")))
 
 
 def clear_chat():
@@ -486,7 +543,7 @@ def main():
     if uploaded is not None and st.session_state.loaded_file_id != uploaded.file_id:
         try:
             parsed = parse_raw_text(load_chat_text(uploaded.getvalue()))
-            load_chat(parsed, uploaded.name)
+            load_chat(parsed, uploaded.name, fingerprint(uploaded.getvalue()))
             st.session_state.loaded_file_id = uploaded.file_id
             st.toast(f"Loaded {len(parsed):,} messages.")
         except Exception as e:

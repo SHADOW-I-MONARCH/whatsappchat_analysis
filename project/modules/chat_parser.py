@@ -58,18 +58,41 @@ _IOS = re.compile(rf"^\[(?P<date>{_DATE}),?\s+(?P<time>{_TIME})\]\s+(?P<rest>.*)
 
 _FORMATS = {"android": _ANDROID, "ios": _IOS}
 
+# Native digits (Devanagari, Bengali, Arabic and Persian) -> 0-9, one character each
+_DIGITS = str.maketrans(
+    "".join(chr(start + i) for start in (0x0966, 0x09E6, 0x0660, 0x06F0) for i in range(10)),
+    "0123456789" * 4,
+)
+
+
+def _match_header(pattern: re.Pattern, line: str):
+    """Match a message header, also when its date and time use native digits.
+
+    Returns (date, time, rest) or None. `rest` keeps the original characters.
+    """
+    m = pattern.match(line.translate(_DIGITS))
+    if not m:
+        return None
+    return m.group("date"), m.group("time"), line[m.start("rest"):m.end("rest")]
+
 _URL = re.compile(r"https?://\S+|www\.\S+", re.IGNORECASE)
 
 # whole message must be a placeholder, that's why the pattern is anchored with ^ and $
 _MEDIA = re.compile(
     r"^\s*(?:<media omitted>|"
     r"(?:image|video|audio|document|sticker|gif|contact card|voice call|video call)\s+omitted|"
-    r"<attached:.*?>|.*\(file attached\))\s*$",
+    r"<attached:.*?>|.*\(file attached\)|"
+    # common non-English placeholders (wording varies between app versions)
+    r"<multimedia omitido>|<arquivo de m[ií]dia oculto>|<m[ií]dia (?:oculta|omitida)>|"
+    r"<m[ée]dias omis>|<medien ausgeschlossen>|<मीडिया के बिना>)\s*$",
     re.IGNORECASE,
 )
 
 _DELETED = re.compile(
-    r"^\s*(?:this message was deleted|you deleted this message)\.?\s*$",
+    r"^\s*(?:this message was deleted|you deleted this message|"
+    r"se elimin[óo] este mensaje|este mensaje fue eliminado|"
+    r"(?:esta )?mensagem (?:foi )?apagada|ce message a [ée]t[ée] supprim[ée]|"
+    r"diese nachricht wurde gel[öo]scht|यह (?:मैसेज|संदेश) (?:डिलीट कर|हटा) दिया गया(?: था| है)?)[.।]?\s*$",
     re.IGNORECASE,
 )
 
@@ -143,6 +166,8 @@ def load_chat_text(source: Union[str, Path, bytes]) -> str:
     else:
         raise TypeError("source must be a path or bytes")
 
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):  # UTF-16, e.g. re-saved in an editor
+        return raw.decode("utf-16")
     try:
         return raw.decode("utf-8-sig")
     except UnicodeDecodeError:
@@ -170,7 +195,7 @@ def detect_chat_format(sample_lines: list[str]) -> str:
     for raw in sample_lines:
         line = _clean_line(raw)
         for name, pattern in _FORMATS.items():
-            if pattern.match(line):
+            if _match_header(pattern, line):
                 scores[name] += 1
 
     best = max(scores, key=scores.get)
@@ -272,9 +297,9 @@ def parse_chat_file(file_content: str) -> pd.DataFrame:
     # pass 1: group the lines into messages
     records = []   # each item: [date, time, rest]
     for line in lines:
-        m = pattern.match(line)
-        if m:
-            records.append([m.group("date"), m.group("time"), m.group("rest")])
+        header = _match_header(pattern, line)
+        if header:
+            records.append(list(header))
         elif records:
             # no timestamp -> it's the next line of the previous message
             records[-1][2] += "\n" + line

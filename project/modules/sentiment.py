@@ -13,14 +13,18 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import pandas as pd
 
+from .language import ENGLISH, FALLBACK_COVERED, detect_language, tokenize
 from .preprocessing import enrich_chat_dataframe
 
 logger = logging.getLogger(__name__)
 
 PRIMARY_MODEL_NAME = "cardiffnlp/twitter-roberta-base-sentiment-latest"
 
-_hf_pipeline = None
-_loaded_model_name = None
+# Fine-tuned on Arabic, English, French, German, Hindi, Italian, Spanish and Portuguese.
+MULTILINGUAL_MODEL_NAME = "cardiffnlp/twitter-xlm-roberta-base-sentiment"
+FALLBACK_ENGINE = "rule-based-vader-fallback"
+
+_pipelines: Dict[str, Any] = {}
 
 # Lexicon for robust local fallback when offline or before model download
 _POSITIVE_WORDS = {
@@ -41,6 +45,22 @@ _NEGATIVE_WORDS = {
 _INTENSIFIERS = {"very", "really", "extremely", "super", "so", "totally", "absolutely"}
 _NEGATIONS = {"not", "no", "never", "hardly", "barely", "scarcely", "isn't", "aren't", "wasn't", "don't", "doesn't", "didn't", "can't"}
 
+# Hindi (Devanagari) and Hinglish words for the offline fallback
+_POSITIVE_WORDS |= set("""
+accha acha achha acchi achi badhiya mast sahi zabardast shandar shaandar khush khushi pyar
+pyaar dhanyavad dhanyawad shukriya badhai maza mazaa sundar
+अच्छा अच्छी अच्छे बढ़िया शानदार खुश खुशी प्यार धन्यवाद शुक्रिया बधाई मज़ा मजा सुंदर बेहतरीन
+""".split())
+_NEGATIVE_WORDS |= set("""
+bura buri kharab bekar bakwas ganda dukh dukhi gussa pareshan pareshani dikkat mushkil
+ghatiya nafrat tension
+बुरा बुरी खराब ख़राब बेकार बकवास गंदा दुख दुखी गुस्सा परेशान परेशानी दिक्कत मुश्किल घटिया नफरत
+""".split())
+_INTENSIFIERS |= {"bahut", "bohot", "bahot", "ekdum", "बहुत", "एकदम"}
+# Hindi usually puts the negation next to, and often after, the word it negates
+_HINDI_NEGATIONS = {"nahi", "nahin", "nhi", "mat", "नहीं", "नही", "मत", "ना"}
+_NEGATIONS |= _HINDI_NEGATIONS
+
 # Emojis valence
 _POS_EMOJIS = {"😊", "😄", "😃", "😁", "🥰", "😍", "🤩", "❤️", "💕", "💖", "👍", "🙌", "🎉", "✨", "🔥"}
 _NEG_EMOJIS = {"😞", "😔", "😢", "😭", "😠", "😡", "🤬", "💔", "👎", "🤮", "🤢", "🤦", "🙄", "💀"}
@@ -48,9 +68,8 @@ _NEG_EMOJIS = {"😞", "😔", "😢", "😭", "😠", "😡", "🤬", "💔", "
 
 def get_hf_sentiment_pipeline(model_name: str = PRIMARY_MODEL_NAME):
     """Load and cache the Hugging Face sentiment classification pipeline."""
-    global _hf_pipeline, _loaded_model_name
-    if _hf_pipeline is not None and _loaded_model_name == model_name:
-        return _hf_pipeline
+    if model_name in _pipelines:
+        return _pipelines[model_name]
 
     try:
         from transformers import pipeline
@@ -65,9 +84,8 @@ def get_hf_sentiment_pipeline(model_name: str = PRIMARY_MODEL_NAME):
             truncation=True,
             max_length=128,
         )
-        _hf_pipeline = pipe
-        _loaded_model_name = model_name
-        return _hf_pipeline
+        _pipelines[model_name] = pipe
+        return pipe
     except Exception as e:
         logger.warning("Could not load Hugging Face pipeline (%s): %s", model_name, e)
         return None
@@ -81,16 +99,23 @@ def _fallback_predict_sentiment(text: str) -> Tuple[str, float]:
     if not text or not text.strip():
         return "Neutral", 0.5
 
-    tokens = re.findall(r"\b[a-zA-Z']+\b", text.lower())
+    tokens = tokenize(text)
     score = 0.0
 
     negated = False
     for i, token in enumerate(tokens):
         if token in _NEGATIONS:
+            # "accha nahi": the earlier word was already flipped below
+            if token in _HINDI_NEGATIONS and i > 0 and tokens[i - 1] in (_POSITIVE_WORDS | _NEGATIVE_WORDS):
+                continue
             negated = True
             continue
 
         weight = 1.5 if (i > 0 and tokens[i - 1] in _INTENSIFIERS) else 1.0
+
+        following = tokens[i + 1] if i + 1 < len(tokens) else ""
+        if following in _HINDI_NEGATIONS:
+            negated = True
 
         if token in _POSITIVE_WORDS:
             score += -weight if negated else weight
@@ -180,7 +205,7 @@ def predict_sentiment_batch(
         if progress_callback and (idx % batch_size == 0 or idx == total - 1):
             progress_callback((idx + 1) / total)
 
-    return labels, scores, "rule-based-vader-fallback"
+    return labels, scores, FALLBACK_ENGINE
 
 
 def analyze_sentiment(
@@ -222,16 +247,37 @@ def analyze_sentiment(
     if not texts_to_analyze:
         return out
 
-    labels, scores, model_used = predict_sentiment_batch(
-        texts_to_analyze,
-        batch_size=batch_size,
-        progress_callback=progress_callback,
-    )
+    languages = [detect_language(text) for text in texts_to_analyze]
+    # English goes to the English model, everything else to the multilingual one
+    groups = [
+        (PRIMARY_MODEL_NAME, [i for i, lang in enumerate(languages) if lang == ENGLISH]),
+        (MULTILINGUAL_MODEL_NAME, [i for i, lang in enumerate(languages) if lang != ENGLISH]),
+    ]
+    done = 0
+    for model_name, positions in groups:
+        if not positions:
+            continue
 
-    out.loc[eligible_indices, "sentiment"] = labels
-    out.loc[eligible_indices, "sentiment_score"] = scores
-    out.loc[eligible_indices, "sentiment_model"] = model_used
+        def report(fraction, start=done, size=len(positions)):
+            if progress_callback:
+                progress_callback(min(1.0, (start + fraction * size) / len(texts_to_analyze)))
 
+        texts = [texts_to_analyze[i] for i in positions]
+        labels, scores, model_used = predict_sentiment_batch(
+            texts, model_name=model_name, batch_size=batch_size, progress_callback=report,
+        )
+        for position, text, label, score in zip(positions, texts, labels, scores):
+            # The word lists cannot judge other languages: leave blank, not "Neutral"
+            if (model_used == FALLBACK_ENGINE and label == "Neutral"
+                    and languages[position] not in FALLBACK_COVERED):
+                continue
+            row = eligible_indices[position]
+            out.loc[row, "sentiment"] = label
+            out.loc[row, "sentiment_score"] = score
+            out.loc[row, "sentiment_model"] = model_used
+        done += len(positions)
+
+    out["sentiment_score"] = pd.to_numeric(out["sentiment_score"])
     return out
 
 
@@ -273,7 +319,7 @@ def get_sentiment_summary(df: pd.DataFrame) -> Dict[str, Any]:
         else 0.0
     )
 
-    model_used = str(analyzed["sentiment_model"].iloc[0]) if "sentiment_model" in analyzed.columns else "N/A"
+    model_used = ", ".join(sorted(analyzed["sentiment_model"].astype(str).unique())) if "sentiment_model" in analyzed.columns else "N/A"
 
     return {
         "total_analyzed": total,
