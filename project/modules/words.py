@@ -5,6 +5,8 @@ Word extraction, stopword filtering, word-frequency analysis, and word-cloud gen
 """
 from __future__ import annotations
 
+import random
+
 import collections
 import re
 from typing import Dict, List, Optional, Set
@@ -159,7 +161,7 @@ def get_wordcloud_image(
         height=height,
         background_color=background_color,
         max_words=100,
-        colormap="viridis",
+        color_func=lambda *_args, **_kw: random.choice(("#02542d", "#14ae5c", "#008043", "#1e1e1e")),
         collocations=False,
     ).generate(combined_text)
 
